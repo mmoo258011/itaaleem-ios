@@ -4,6 +4,7 @@ import 'package:itaaleem/app/app.dart';
 import 'package:itaaleem/core/error/app_error_handling.dart';
 import 'package:itaaleem/core/storage/fresh_install_guard.dart';
 import 'package:itaaleem/core/services/notification_service.dart';
+import 'package:itaaleem/features/settings/data/youtube_config_store.dart';
 import 'package:itaaleem/features/settings/presentation/providers/theme_mode_provider.dart';
 import 'package:itaaleem/features/splash/presentation/providers/app_startup.dart';
 import 'package:flutter/foundation.dart';
@@ -32,6 +33,9 @@ Future<void> _main() async {
   // screens needs it, so it runs in the background instead of delaying the
   // first frame. `NotificationService.getToken` awaits it when needed.
   unawaited(NotificationService.bootstrap());
+  // Last valid YouTube remote config (works offline); refreshed with
+  // /public/settings on app open.
+  unawaited(YoutubeConfigStore.instance.load());
   final initialThemeMode = await loadStoredThemeMode();
   runApp(
     ProviderScope(

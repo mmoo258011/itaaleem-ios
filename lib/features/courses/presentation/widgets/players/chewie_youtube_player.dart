@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:itaaleem/core/utils/youtube_utils.dart';
+import 'package:itaaleem/features/settings/data/youtube_config_store.dart';
 import 'package:itaaleem/features/courses/presentation/widgets/players/lecture_playback_handle.dart';
 import 'package:itaaleem/features/courses/presentation/widgets/players/playback_progress_reporter.dart';
 import 'package:itaaleem/features/courses/presentation/widgets/players/player_error_view.dart';
@@ -52,12 +53,6 @@ class ChewieYoutubePlayer extends StatefulWidget {
 }
 
 class _ChewieYoutubePlayerState extends State<ChewieYoutubePlayer> {
-  static final _clients = <yt.YoutubeApiClient>[
-    yt.YoutubeApiClient.androidVr,
-    yt.YoutubeApiClient.ios,
-    yt.YoutubeApiClient.androidSdkless,
-    yt.YoutubeApiClient.tv,
-  ];
 
   /// Per manifest fetch and per stream open — never an endless spinner.
   static const _stepTimeout = Duration(seconds: 10);
@@ -116,8 +111,12 @@ class _ChewieYoutubePlayerState extends State<ChewieYoutubePlayer> {
     final explode = yt.YoutubeExplode();
     final seen = <String>{};
     try {
-      // youtube_explode's own default clients first, then one at a time.
-      for (final client in <yt.YoutubeApiClient?>[null, ..._clients]) {
+      // The remote-config clients (`youtube_clients`), one at a time.
+      final config = await YoutubeConfigStore.instance.refreshIfStale();
+      final clients = <yt.YoutubeApiClient?>[
+        for (final c in config.resolveClients()) c.client,
+      ];
+      for (final client in clients) {
         yt.StreamManifest manifest;
         try {
           manifest =

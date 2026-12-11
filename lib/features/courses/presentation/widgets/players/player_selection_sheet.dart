@@ -4,7 +4,10 @@ import 'package:itaaleem/core/theme/app_spacing.dart';
 import 'package:itaaleem/features/courses/presentation/widgets/players/lecture_playback_handle.dart';
 import 'package:itaaleem/features/courses/presentation/widgets/players/playback_progress_reporter.dart';
 import 'package:itaaleem/features/courses/presentation/widgets/players/chewie_youtube_player.dart';
+import 'package:itaaleem/features/courses/presentation/widgets/players/youtube_stream_media_kit_player.dart';
 import 'package:itaaleem/features/courses/presentation/widgets/players/youtube_webview_player.dart';
+import 'package:itaaleem/core/utils/youtube_remote_config.dart';
+import 'package:itaaleem/features/settings/data/youtube_config_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// The two ways a YouTube lecture can be played. Only these labels and
@@ -17,15 +20,52 @@ enum YoutubePlayerKind {
     Icons.play_circle_fill_rounded,
   ),
 
-  /// Native video player with streams resolved on the device. (media_kit
-  /// is not a YouTube option; it still plays direct server videos.)
-  native('المشغل البديل', 'مشغل بديل', Icons.slow_motion_video_rounded);
+  /// Native video player (Chewie) with streams resolved on the device —
+  /// muxed streams only. `chewie` in `youtube_player_order`.
+  native(
+    'المشغل البديل',
+    'مشغل بديل',
+    Icons.slow_motion_video_rounded,
+    wire: 'chewie',
+  ),
 
-  const YoutubePlayerKind(this.label, this.caption, this.icon);
+  /// The app's media_kit player with streams resolved on the device by
+  /// the remote-config clients (video + audio). `media_kit` in
+  /// `youtube_player_order`.
+  mediaKit(
+    'مشغل الجهاز',
+    'تشغيل مباشر على الجهاز',
+    Icons.smart_display_rounded,
+    wire: 'media_kit',
+  );
+
+  const YoutubePlayerKind(
+    this.label,
+    this.caption,
+    this.icon, {
+    this.wire = 'webview',
+  });
 
   final String label;
   final String caption;
   final IconData icon;
+
+  /// Its name in `youtube_player_order`.
+  final String wire;
+}
+
+/// The players offered, in `youtube_player_order` (from /public/settings,
+/// see [YoutubeConfigStore]); names the app doesn't know are skipped, and
+/// a list with none it knows falls back to the app default.
+List<YoutubePlayerKind> availableYoutubePlayerKinds([List<String>? order]) {
+  List<YoutubePlayerKind> map(List<String> names) => [
+    for (final n in names)
+      ?YoutubePlayerKind.values.where((k) => k.wire == n).firstOrNull,
+  ];
+  final kinds = map(order ?? YoutubeConfigStore.instance.current.playerOrder);
+  return kinds.isNotEmpty
+      ? kinds
+      : map(YoutubeRemoteConfig.defaultPlayerOrder);
 }
 
 /// Remembers the last player the student picked (the default next time).
@@ -42,12 +82,15 @@ class PlayerKindPrefs {
       if (name == 'webviewHd') {
         await prefs.setString(_key, YoutubePlayerKind.webview.name);
       }
-      return YoutubePlayerKind.values.firstWhere(
+      // The remembered player if the server still offers it, else the
+      // first one in `youtube_player_order`.
+      final available = availableYoutubePlayerKinds();
+      return available.firstWhere(
         (k) => k.name == name,
-        orElse: () => YoutubePlayerKind.webview,
+        orElse: () => available.first,
       );
     } catch (_) {
-      return YoutubePlayerKind.webview;
+      return availableYoutubePlayerKinds().first;
     }
   }
 
@@ -92,7 +135,7 @@ Future<YoutubePlayerKind?> showPlayerSelectionSheet(
               ),
             ),
             const SizedBox(height: AppSpacing.md),
-            for (final kind in YoutubePlayerKind.values)
+            for (final kind in availableYoutubePlayerKinds())
               Padding(
                 padding: const EdgeInsets.only(bottom: AppSpacing.sm),
                 child: Material(
@@ -185,6 +228,10 @@ class _YoutubeMultiPlayerState extends State<YoutubeMultiPlayer> {
   YoutubePlayerKind _saved = YoutubePlayerKind.webview;
   YoutubePlayerKind? _kind;
   YoutubePlayerKind? _failedKind;
+
+  /// Players that failed on this video, so the automatic fallback along
+  /// `youtube_player_order` never loops.
+  final Set<YoutubePlayerKind> _failedKinds = {};
   int _attempt = 0;
 
   /// While the selection sheet is up during a switch, no player is mounted
@@ -200,7 +247,12 @@ class _YoutubeMultiPlayerState extends State<YoutubeMultiPlayer> {
   @override
   void initState() {
     super.initState();
-    final kind = widget.initialKind;
+    // The "periodic reload" of the YouTube remote config (≥ 10 min old).
+    YoutubeConfigStore.instance.refreshIfStale();
+    var kind = widget.initialKind;
+    if (kind != null && !availableYoutubePlayerKinds().contains(kind)) {
+      kind = availableYoutubePlayerKinds().first;
+    }
     if (kind != null) {
       _saved = kind;
       _kind = kind;
@@ -254,6 +306,7 @@ class _YoutubeMultiPlayerState extends State<YoutubeMultiPlayer> {
         PlayerKindPrefs.save(picked);
       }
       // 4. Start the chosen (or the same) player from that position.
+      if (picked != null) _failedKinds.clear();
       setState(() {
         _kind = picked ?? _kind;
         _failedKind = picked == null ? _failedKind : null;
@@ -279,7 +332,23 @@ class _YoutubeMultiPlayerState extends State<YoutubeMultiPlayer> {
     if (position > Duration.zero) _resumeAt = position;
     _handle = null;
     if (_fullscreen) _onFullscreenChanged(false);
-    setState(() => _failedKind = _kind);
+    // `youtube_player_order`: try the next player (same position) before
+    // showing the failure screen.
+    final failed = _kind;
+    if (failed != null) _failedKinds.add(failed);
+    final order = availableYoutubePlayerKinds();
+    final next = order
+        .skip(failed == null ? 0 : order.indexOf(failed) + 1)
+        .where((k) => !_failedKinds.contains(k))
+        .firstOrNull;
+    if (next != null) {
+      setState(() {
+        _kind = next;
+        _attempt++;
+      });
+      return;
+    }
+    setState(() => _failedKind = failed);
   }
 
   void _onFullscreenChanged(bool value) {
@@ -293,6 +362,7 @@ class _YoutubeMultiPlayerState extends State<YoutubeMultiPlayer> {
   }
 
   void _retrySame() {
+    _failedKinds.clear();
     setState(() {
       _failedKind = null;
       _attempt++;
@@ -322,6 +392,16 @@ class _YoutubeMultiPlayerState extends State<YoutubeMultiPlayer> {
         progressReporter: widget.progressReporter,
         onReady: _onReady,
         onEnded: widget.onEnded,
+        onFailed: _onFailed,
+      ),
+      YoutubePlayerKind.mediaKit => YoutubeStreamMediaKitPlayer(
+        key: key,
+        rawIdOrUrl: widget.rawIdOrUrl,
+        startAt: _resumeAt,
+        progressReporter: widget.progressReporter,
+        onReady: _onReady,
+        onEnded: widget.onEnded,
+        onFullscreenChanged: _onFullscreenChanged,
         onFailed: _onFailed,
       ),
       YoutubePlayerKind.webview => YoutubeWebviewPlayer(

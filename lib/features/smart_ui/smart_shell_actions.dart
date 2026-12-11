@@ -130,6 +130,12 @@ Future<void> _downloadLesson(
       return;
     }
     final manager = ref.read(offlineDownloadManagerProvider);
+    // YouTube downloads switched off by the admin: their message, no start.
+    final blocked = await manager.youtubeDownloadBlockedMessage(source);
+    if (blocked != null) {
+      if (context.mounted) AppToast.showError(context, blocked);
+      return;
+    }
     if (await manager.isFullyDownloaded(lessonId)) {
       if (context.mounted) {
         AppToast.showInfo(

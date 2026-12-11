@@ -1,7 +1,7 @@
 import 'package:itaaleem/core/content/content_policy.dart';
-import 'package:itaaleem/core/widgets/app_toast.dart';
 import 'package:itaaleem/features/video/data/offline/offline_database.dart';
 import 'package:itaaleem/features/video/data/offline/offline_download_manager.dart';
+import 'package:itaaleem/features/video/presentation/widgets/download_action.dart';
 import 'package:itaaleem/features/video/presentation/providers/downloads_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -30,22 +30,18 @@ class LectureDownloadButton extends ConsumerWidget {
   final String subjectName;
   final String lessonTitle;
 
-  Future<void> _start(BuildContext context, WidgetRef ref) async {
-    try {
-      await ref
-          .read(offlineDownloadManagerProvider)
-          .startDownload(
-            lectureId,
-            sourceUrl: sourceUrl,
-            subjectName: subjectName,
-            lessonTitle: lessonTitle,
-          );
-    } on DemoModeDownloadException catch (e) {
-      if (context.mounted) AppToast.showError(context, e.toString());
-    } on InsufficientStorageException catch (e) {
-      if (context.mounted) AppToast.showError(context, e.toString());
-    }
-  }
+  Future<void> _start(BuildContext context, WidgetRef ref) =>
+      runDownloadAction(
+        context,
+        () => ref
+            .read(offlineDownloadManagerProvider)
+            .startDownload(
+              lectureId,
+              sourceUrl: sourceUrl,
+              subjectName: subjectName,
+              lessonTitle: lessonTitle,
+            ),
+      );
 
   Future<void> _delete(BuildContext context, WidgetRef ref) async {
     final confirmed = await showDialog<bool>(
@@ -107,7 +103,10 @@ class LectureDownloadButton extends ConsumerWidget {
               label:
                   'متابعة التحميل ${((row!.downloadProgress) * 100).round()}٪',
               progress: row.downloadProgress,
-              onTap: () => manager.resumeDownload(lectureId),
+              onTap: () => runDownloadAction(
+                context,
+                () => manager.resumeDownload(lectureId),
+              ),
             ),
             const SizedBox(width: AppSpacing.sm),
             _DeleteIcon(onTap: () => _delete(context, ref)),
@@ -134,7 +133,10 @@ class LectureDownloadButton extends ConsumerWidget {
               icon: Icons.error_outline_rounded,
               label: 'فشل التحميل — اضغط لإعادة المحاولة',
               color: context.palette.error,
-              onTap: () => manager.retryDownload(lectureId),
+              onTap: () => runDownloadAction(
+                context,
+                () => manager.retryDownload(lectureId),
+              ),
             ),
             const SizedBox(width: AppSpacing.sm),
             _DeleteIcon(onTap: () => _delete(context, ref)),

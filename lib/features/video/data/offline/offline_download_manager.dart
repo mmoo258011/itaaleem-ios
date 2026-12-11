@@ -4,21 +4,20 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show Value;
-import 'package:flutter/foundation.dart'
-    show kDebugMode, debugPrint, visibleForTesting;
+import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:itaaleem/core/network/api_endpoints.dart';
-import 'package:itaaleem/core/utils/youtube_clients.dart';
+import 'package:itaaleem/core/utils/youtube_remote_config.dart';
+import 'package:itaaleem/core/utils/youtube_stream_resolver.dart';
 import 'package:itaaleem/core/utils/youtube_utils.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' as yt_explode;
 import 'package:itaaleem/features/auth/presentation/providers/auth_controller.dart';
-import 'package:itaaleem/features/settings/presentation/providers/settings_providers.dart';
+import 'package:itaaleem/features/settings/data/youtube_config_store.dart';
 import 'package:itaaleem/features/video/data/offline/encryption_manager.dart';
 import 'package:itaaleem/core/storage/backup_exclusion.dart';
 import 'package:itaaleem/features/video/data/offline/offline_database.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// One instantaneous speed sample, for the "المحمّلات" screen's live
 /// "X MB/s" readout — everything else the UI needs (status, percentage,
@@ -65,19 +64,34 @@ class OfflineDownloadManager {
     required EncryptionManager encryption,
     required OfflineDatabase db,
     required bool Function() isDemo,
-    Future<List<yt_explode.YoutubeApiClient>> Function()? youtubeClients,
+    Future<YoutubeRemoteConfig> Function()? youtubeConfig,
   }) : _encryption = encryption,
        _db = db,
        _isDemo = isDemo,
-       _youtubeClients =
-           youtubeClients ?? (() async => YoutubeClients.resolve(null));
+       _youtubeConfig =
+           youtubeConfig ?? (() async => YoutubeRemoteConfig.defaults);
 
   final EncryptionManager _encryption;
   final OfflineDatabase _db;
   final bool Function() _isDemo;
 
-  /// InnerTube clients to try, in order (`settings.youtube_clients`).
-  final Future<List<yt_explode.YoutubeApiClient>> Function() _youtubeClients;
+  /// `youtube` from /public/settings (clients, quality, mode, kill switch).
+  final Future<YoutubeRemoteConfig> Function() _youtubeConfig;
+
+  /// The admin's message when YouTube downloads are switched off
+  /// (`youtube_offline_enabled = false`) and [sourceUrl] is a YouTube link;
+  /// `null` when the download may start. Already-downloaded lessons keep
+  /// playing either way.
+  Future<String?> youtubeDownloadBlockedMessage(String sourceUrl) async {
+    if (!isYouTubeUrl(sourceUrl)) return null;
+    final config = await _youtubeConfig();
+    return config.offlineEnabled ? null : config.offlineDisabledMessage;
+  }
+
+  Future<void> _ensureYoutubeAllowed(String sourceUrl) async {
+    final message = await youtubeDownloadBlockedMessage(sourceUrl);
+    if (message != null) throw YoutubeDownloadsDisabledException(message);
+  }
 
   /// A separate, interceptor-free client for the raw video bytes — the
   /// download URL is often a different (CDN) host than the API, and it
@@ -108,6 +122,7 @@ class OfflineDownloadManager {
   }) async {
     if (_isDemo()) throw const DemoModeDownloadException();
     if (_activeCancelTokens.containsKey(lessonId)) return;
+    await _ensureYoutubeAllowed(sourceUrl);
 
     final cancelToken = CancelToken();
     _activeCancelTokens[lessonId] = cancelToken;
@@ -181,6 +196,7 @@ class OfflineDownloadManager {
     if (_activeCancelTokens.containsKey(lessonId)) return;
     final row = await _db.getByLessonId(lessonId);
     if (row == null || row.downloadStatus != 'paused') return;
+    await _ensureYoutubeAllowed(row.sourceUrl);
 
     final cancelToken = CancelToken();
     _activeCancelTokens[lessonId] = cancelToken;
@@ -279,6 +295,9 @@ class OfflineDownloadManager {
     if (_isDemo()) throw const DemoModeDownloadException();
     final row = await _db.getByLessonId(lessonId);
     if (row == null) return;
+    // Before deleting anything: with YouTube downloads switched off the
+    // retry must not throw away the partial file and then refuse.
+    await _ensureYoutubeAllowed(row.sourceUrl);
     await _deleteFile(lessonId);
     await startDownload(
       lessonId,
@@ -333,7 +352,11 @@ class OfflineDownloadManager {
   }) async {
     if (sourceUrl.isEmpty) throw const _NoVideoSourceException();
     final youtube = isYouTubeUrl(sourceUrl)
-        ? await _resolveYoutube(sourceUrl, lessonId)
+        ? await _resolveYoutube(
+            sourceUrl,
+            lessonId,
+            resuming: resumeFromBytes > 0,
+          )
         : null;
     final audioPath = audioPathFor(path);
 
@@ -615,90 +638,39 @@ class OfflineDownloadManager {
       'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) '
       'Chrome/120.0.0.0 Mobile Safari/537.36';
 
-  /// Resolves a YouTube link into what to download, trying the InnerTube
-  /// clients one at a time in the order from settings (`youtube_clients`,
-  /// see [YoutubeClients]) and stopping at the first that works. A muxed
-  /// (audio+video) stream is used when one is offered — one file, as
-  /// before; otherwise the best H.264 video-only stream (≤ the requested
-  /// height) plus the best AAC audio-only stream.
-  Future<_YoutubeStreams> _resolveYoutube(String sourceUrl, int lessonId) async {
+  /// Resolves a YouTube link into what to download — see
+  /// [YoutubeStreamResolver] (clients, max quality and download mode from
+  /// `youtube` in /public/settings). A fresh download records the picked
+  /// height in the row's `quality`; a resume asks for that same height, so
+  /// it continues the same stream even if the admin changed the max quality
+  /// in between.
+  Future<YoutubeStreams> _resolveYoutube(
+    String sourceUrl,
+    int lessonId, {
+    required bool resuming,
+  }) async {
     final youtubeId = extractYouTubeId(sourceUrl);
     if (youtubeId == null) throw const _NoVideoSourceException();
+    final config = await _youtubeConfig();
     final row = await _db.getByLessonId(lessonId);
-    final maxHeight =
-        int.tryParse(RegExp(r'\d+').stringMatch(row?.quality ?? '') ?? '') ??
-        720;
-
-    final clients = await _youtubeClients();
-    final explode = yt_explode.YoutubeExplode();
-    Object? lastError;
-    try {
-      for (final ytClient in clients) {
-        final name = YoutubeClients.nameOf(ytClient);
-        try {
-          final manifest = await explode.videos.streamsClient
-              .getManifest(youtubeId, ytClients: [ytClient])
-              .timeout(const Duration(seconds: 45));
-          final picked = _pickStreams(manifest, maxHeight);
-          if (kDebugMode) {
-            debugPrint(
-              '[OfflineDownloadManager] $youtubeId via $name: '
-              'muxed=${manifest.muxed.length} video=${manifest.videoOnly.length} '
-              'audio=${manifest.audioOnly.length} -> ${picked?.describe ?? 'nothing usable'}',
-            );
-          }
-          if (picked != null) return picked;
-        } catch (e) {
-          if (kDebugMode) {
-            debugPrint(
-              '[OfflineDownloadManager] $youtubeId via $name failed: $e',
-            );
-          }
-          lastError = e;
-        }
-      }
-    } finally {
-      explode.close();
-    }
-    throw lastError ?? const _NoVideoSourceException();
-  }
-
-  static _YoutubeStreams? _pickStreams(
-    yt_explode.StreamManifest manifest,
-    int maxHeight,
-  ) {
-    if (manifest.muxed.isNotEmpty) {
-      return _YoutubeStreams.muxed(manifest.muxed.withHighestBitrate());
-    }
-    // H.264 in MP4 only: decodes in hardware everywhere (AV1/VP9 don't).
-    final videos =
-        manifest.videoOnly
-            .where(
-              (s) =>
-                  s.container == yt_explode.StreamContainer.mp4 &&
-                  s.codec.parameters['codecs']?.startsWith('avc1') == true,
-            )
-            .toList()
-          ..sort(
-            (a, b) => b.videoResolution.height.compareTo(
-              a.videoResolution.height,
-            ),
-          );
-    final audios = manifest.audioOnly
-        .where((s) => s.container == yt_explode.StreamContainer.mp4)
-        .toList();
-    if (videos.isEmpty || audios.isEmpty) return null;
-    final video = videos.firstWhere(
-      (s) => s.videoResolution.height <= maxHeight,
-      orElse: () => videos.last,
+    final resumeHeight = resuming
+        ? int.tryParse(RegExp(r'\d+').stringMatch(row?.quality ?? '') ?? '')
+        : null;
+    final picked = await YoutubeStreamResolver.resolve(
+      youtubeId,
+      config,
+      maxHeight: resumeHeight ?? config.maxQuality,
+      log: kDebugMode
+          ? (m) => debugPrint('[OfflineDownloadManager] $m')
+          : null,
     );
-    // Original-language track when the video has several.
-    final defaults = audios
-        .where((s) => s.audioTrack?.audioIsDefault ?? true)
-        .toList();
-    final audio = (defaults.isNotEmpty ? defaults : audios)
-        .withHighestBitrate();
-    return _YoutubeStreams.adaptive(video, audio);
+    if (!resuming) {
+      await _db.updateByLessonId(
+        lessonId,
+        (base) => base.copyWith(quality: Value('${picked.height}p')),
+      );
+    }
+    return picked;
   }
 
   Future<_ByteSource> _openDirect(
@@ -795,6 +767,7 @@ class OfflineDownloadManager {
 
   String _friendlyError(Object error) {
     if (error is InsufficientStorageException) return error.toString();
+    if (error is YoutubeDownloadsDisabledException) return error.message;
     if (error is _NoVideoSourceException)
       return 'لا يوجد فيديو قابل للتحميل لهذه المحاضرة';
     if (error is DioException) {
@@ -859,59 +832,17 @@ class _ByteSource {
   final bool honoredRange;
 }
 
-/// What a YouTube lesson downloads as: one [muxed] file, or [video] +
-/// [audio] files.
-class _YoutubeStreams {
-  const _YoutubeStreams.muxed(yt_explode.MuxedStreamInfo this.muxed)
-    : video = null,
-      audio = null;
-  const _YoutubeStreams.adaptive(
-    yt_explode.VideoOnlyStreamInfo this.video,
-    yt_explode.AudioOnlyStreamInfo this.audio,
-  ) : muxed = null;
+/// `youtube_offline_enabled = false`: [message] is the admin's text.
+class YoutubeDownloadsDisabledException implements Exception {
+  const YoutubeDownloadsDisabledException(this.message);
+  final String message;
 
-  final yt_explode.MuxedStreamInfo? muxed;
-  final yt_explode.VideoOnlyStreamInfo? video;
-  final yt_explode.AudioOnlyStreamInfo? audio;
-
-  String get describe => muxed != null
-      ? 'muxed ${muxed!.qualityLabel}'
-      : 'video ${video!.tag} ${video!.qualityLabel} + audio ${audio!.tag}';
+  @override
+  String toString() => message;
 }
 
 class _NoVideoSourceException implements Exception {
   const _NoVideoSourceException();
-}
-
-const _youtubeClientsCacheKey = 'youtube_clients_cache_v1';
-
-/// The InnerTube client order for a download: `settings.youtube_clients`
-/// from [fromSettings] when it answers in time (remembered locally), else
-/// the last order the server sent, else the built-in default. Anything
-/// missing or malformed falls through to the default (see
-/// [YoutubeClients.parse]).
-@visibleForTesting
-Future<List<yt_explode.YoutubeApiClient>> youtubeClientOrder(
-  Future<List<String>?> Function() fromSettings,
-) async {
-  SharedPreferences? prefs;
-  try {
-    prefs = await SharedPreferences.getInstance();
-  } catch (_) {}
-  try {
-    final names = await fromSettings().timeout(const Duration(seconds: 5));
-    if (names == null) {
-      await prefs?.remove(_youtubeClientsCacheKey);
-    } else {
-      await prefs?.setStringList(_youtubeClientsCacheKey, names);
-    }
-    return YoutubeClients.resolve(names);
-  } catch (_) {
-    final cached = YoutubeClients.parse(
-      prefs?.getStringList(_youtubeClientsCacheKey),
-    );
-    return YoutubeClients.resolve(cached);
-  }
 }
 
 final offlineDownloadManagerProvider = Provider<OfflineDownloadManager>((ref) {
@@ -919,11 +850,9 @@ final offlineDownloadManagerProvider = Provider<OfflineDownloadManager>((ref) {
     encryption: ref.watch(encryptionManagerProvider),
     db: ref.watch(offlineDatabaseProvider),
     isDemo: () => ref.read(authControllerProvider).valueOrNull?.isDemo ?? false,
-    youtubeClients: () => youtubeClientOrder(
-      () => ref
-          .read(appSettingsProvider.future)
-          .then((s) => s.youtubeClients),
-    ),
+    // Fresh before every download, so the kill switch and a new client
+    // order apply right away; offline -> the cached config.
+    youtubeConfig: () => YoutubeConfigStore.instance.refresh(),
   );
   ref.onDispose(manager.dispose);
   return manager;

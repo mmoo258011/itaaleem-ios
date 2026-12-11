@@ -2,6 +2,7 @@ import 'package:itaaleem/core/network/api_endpoints.dart';
 import 'package:itaaleem/core/network/dio_client.dart';
 import 'package:itaaleem/core/services/screen_security_service.dart';
 import 'package:itaaleem/features/settings/data/models/app_settings_model.dart';
+import 'package:itaaleem/features/settings/data/youtube_config_store.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -16,6 +17,7 @@ class SettingsRemoteDataSource {
       options: skipAuthOptions,
     );
     ScreenSecurityService.updateShieldFlag(response.data, fromProfile: false);
+    await YoutubeConfigStore.instance.applyResponse(response.data);
     final data = response.data?['data'];
     final body = data is Map<String, dynamic>
         ? data

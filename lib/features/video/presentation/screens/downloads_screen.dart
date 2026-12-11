@@ -3,6 +3,7 @@ import 'package:itaaleem/core/widgets/error_view.dart';
 import 'package:itaaleem/features/subjects/presentation/screens/lesson_video_screen.dart';
 import 'package:itaaleem/features/video/data/offline/offline_database.dart';
 import 'package:itaaleem/features/video/data/offline/offline_download_manager.dart';
+import 'package:itaaleem/features/video/presentation/widgets/download_action.dart';
 import 'package:itaaleem/features/video/presentation/providers/downloads_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:itaaleem/features/subjects/presentation/widgets/lesson_access.dart';
@@ -309,13 +310,19 @@ class _DownloadRow extends ConsumerWidget {
         );
       case 'paused':
         return OutlinedButton.icon(
-          onPressed: () => manager.resumeDownload(video.lessonId),
+          onPressed: () => runDownloadAction(
+            context,
+            () => manager.resumeDownload(video.lessonId),
+          ),
           icon: const Icon(Icons.play_arrow_rounded),
           label: const Text('متابعة'),
         );
       case 'failed':
         return OutlinedButton.icon(
-          onPressed: () => manager.retryDownload(video.lessonId),
+          onPressed: () => runDownloadAction(
+            context,
+            () => manager.retryDownload(video.lessonId),
+          ),
           icon: const Icon(Icons.refresh_rounded),
           label: const Text('إعادة المحاولة'),
           style: OutlinedButton.styleFrom(
