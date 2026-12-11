@@ -1,3 +1,4 @@
+import 'package:itaaleem/core/utils/youtube_clients.dart';
 import 'package:itaaleem/features/settings/domain/entities/app_settings.dart';
 
 class AppSettingsModel extends AppSettings {
@@ -21,6 +22,7 @@ class AppSettingsModel extends AppSettings {
     super.parentAccessEnabled,
     super.termsEnabled,
     super.liveEnabled,
+    super.youtubeClients,
   });
 
   factory AppSettingsModel.fromJson(
@@ -53,6 +55,7 @@ class AppSettingsModel extends AppSettings {
       parentAccessEnabled: json['parent_access_enabled'] == true,
       termsEnabled: json['terms_enabled'] == true,
       liveEnabled: json['live_enabled'] == true,
+      youtubeClients: YoutubeClients.parse(json['youtube_clients']),
     );
   }
 

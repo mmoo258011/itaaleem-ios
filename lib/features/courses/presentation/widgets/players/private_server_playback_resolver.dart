@@ -99,11 +99,16 @@ class _ResolvedPlayback {
     required this.startAt,
     this.qualities = const [],
     this.expiresAt,
+    this.audioUrl,
   });
 
   final String url;
   final Map<String, String> headers;
   final Duration startAt;
+
+  /// External audio track of an offline copy stored as separate
+  /// video/audio files (adaptive YouTube download); `null` otherwise.
+  final String? audioUrl;
 
   /// Per-quality signed URLs offered by `GET /lectures/{id}/playback`.
   final List<PlaybackQuality> qualities;
@@ -195,6 +200,7 @@ class _PrivateServerPlaybackResolverState
     final server = ref.read(localRangeServerProvider);
     await server.start();
     final url = server.urlFor(widget.lectureId);
+    final audioUrl = await server.audioUrlFor(widget.lectureId);
     final resumeSeconds =
         row.pendingSyncPositionSeconds ??
         widget.video.progress?.lastPositionSeconds ??
@@ -210,6 +216,7 @@ class _PrivateServerPlaybackResolverState
       url: url,
       headers: const {},
       startAt: _resolvedStartAt,
+      audioUrl: audioUrl,
     );
   }
 
@@ -397,6 +404,7 @@ class _PrivateServerPlaybackResolverState
         return LecturePlayerChooser(
           key: ValueKey('resolver-${widget.video.id}'),
           videoUrl: resolved.url,
+          audioUrl: resolved.audioUrl,
           headers: resolved.headers,
           qualities: resolved.qualities,
           expiresAt: resolved.expiresAt,

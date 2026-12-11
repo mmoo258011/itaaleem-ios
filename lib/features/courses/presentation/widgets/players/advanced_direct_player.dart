@@ -60,9 +60,14 @@ class AdvancedDirectPlayer extends StatefulWidget {
     this.expiresAt,
     this.onRefreshSource,
     this.progressReporter,
+    this.audioUrl,
   });
 
   final String videoUrl;
+
+  /// External audio track to play alongside [videoUrl] — an offline YouTube
+  /// download stored as separate video/audio files. `null` otherwise.
+  final String? audioUrl;
   final Duration startAt;
   final String? thumbnailUrl;
   final ValueChanged<LecturePlaybackHandle> onReady;
@@ -246,6 +251,7 @@ class _AdvancedDirectPlayerState extends State<AdvancedDirectPlayer> {
   PlaybackSource _sourceFor(String label) => PlaybackSource(
     url: _serverQuality(label)?.url ?? _mainUrl,
     headers: _headers,
+    audioUrl: widget.audioUrl,
   );
 
   /// Once tracks arrive, selects the one closest to the saved height.

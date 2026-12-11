@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:itaaleem/features/video/data/offline/encryption_manager.dart';
 import 'package:itaaleem/features/video/data/offline/offline_database.dart';
+import 'package:itaaleem/features/video/data/offline/offline_download_manager.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
@@ -49,7 +50,9 @@ class LocalRangeServer {
     if (_server != null) return;
     final router = Router()
       ..get('/video/<lessonId>', _handleVideo)
-      ..head('/video/<lessonId>', _handleVideo);
+      ..head('/video/<lessonId>', _handleVideo)
+      ..get('/audio/<lessonId>', _handleAudio)
+      ..head('/audio/<lessonId>', _handleAudio);
     _server = await shelf_io.serve(
       router.call,
       InternetAddress.loopbackIPv4,
@@ -72,7 +75,28 @@ class LocalRangeServer {
     return 'http://127.0.0.1:$boundPort/video/$lessonId?t=$_token';
   }
 
-  Future<Response> _handleVideo(Request request) async {
+  /// The external audio track for [lessonId], or `null` when the download
+  /// is a single muxed file (every download made before adaptive YouTube
+  /// downloads existed) — see `OfflineDownloadManager._downloadAdaptive`.
+  Future<String?> audioUrlFor(int lessonId) async {
+    final boundPort = port;
+    if (boundPort == null) {
+      throw StateError('LocalRangeServer.start() has not completed yet');
+    }
+    final row = await _db.getByLessonId(lessonId);
+    if (row == null || row.localPath.isEmpty) return null;
+    final audio = File(OfflineDownloadManager.audioPathFor(row.localPath));
+    if (!await audio.exists() || await audio.length() == 0) return null;
+    return 'http://127.0.0.1:$boundPort/audio/$lessonId?t=$_token';
+  }
+
+  Future<Response> _handleVideo(Request request) =>
+      _handleFile(request, audio: false);
+
+  Future<Response> _handleAudio(Request request) =>
+      _handleFile(request, audio: true);
+
+  Future<Response> _handleFile(Request request, {required bool audio}) async {
     if (request.url.queryParameters['t'] != _token)
       return Response.forbidden('forbidden');
     final lessonId = int.tryParse(request.params['lessonId'] ?? '');
@@ -84,8 +108,13 @@ class LocalRangeServer {
     }
     if (row.localPath.isEmpty) return Response.notFound('not found');
 
-    final file = File(row.localPath);
+    final file = File(
+      audio
+          ? OfflineDownloadManager.audioPathFor(row.localPath)
+          : row.localPath,
+    );
     if (!await file.exists()) return Response.notFound('not found');
+    final chunkBase = audio ? OfflineDownloadManager.audioChunkBase : 0;
 
     // The encrypted file is always exactly the same size as the plain
     // video — see EncryptionManager's class doc (AES-CTR, no padding).
@@ -122,7 +151,7 @@ class LocalRangeServer {
 
     if (kDebugMode) {
       debugPrint(
-        '[LocalRangeServer] ${request.method} lesson=$lessonId '
+        '[LocalRangeServer] ${request.method} ${audio ? 'audio' : 'video'} lesson=$lessonId '
         'range=$rangeHeader -> $start-$end/$totalSize',
       );
     }
@@ -131,10 +160,10 @@ class LocalRangeServer {
     // makes the player time out.
     final Object body = request.method == 'HEAD'
         ? const <int>[]
-        : _decryptedStream(row, file, start, length);
+        : _decryptedStream(row, file, start, length, chunkBase);
 
     final headers = <String, String>{
-      'Content-Type': 'video/mp4',
+      'Content-Type': audio ? 'audio/mp4' : 'video/mp4',
       'Accept-Ranges': 'bytes',
       'Content-Length': '$length',
     };
@@ -154,6 +183,7 @@ class LocalRangeServer {
     File file,
     int start,
     int length,
+    int chunkBase,
   ) async* {
     final chunkSize = EncryptionManager.chunkSize;
     final totalSize = await file.length();
@@ -170,7 +200,9 @@ class LocalRangeServer {
             : totalSize;
         await raf.setPosition(chunkStart);
         final encryptedChunk = await raf.read(chunkEnd - chunkStart);
-        final iv = _encryption.chunkIvFor(row.encryptionIv, chunkIndex).base64;
+        final iv = _encryption
+            .chunkIvFor(row.encryptionIv, chunkBase + chunkIndex)
+            .base64;
         final decryptedChunk = await _encryption.decryptChunk(
           Uint8List.fromList(encryptedChunk),
           iv,

@@ -1,6 +1,11 @@
 # iOS release build (obfuscated)
 
-**Current version: 3.2.0 (52)** (from `pubspec.yaml`; `Info.plist` reads `FLUTTER_BUILD_NAME` / `FLUTTER_BUILD_NUMBER`). The build number must stay above the last uploaded iOS build (51).
+**Current version: 3.2.2 (55)** (from `pubspec.yaml`; `Info.plist` reads `FLUTTER_BUILD_NAME` / `FLUTTER_BUILD_NUMBER`). The build number must stay above the last uploaded iOS build (53).
+
+### الجديد في 3.2.2 (55)
+- إصلاح تحميل فيديوهات YouTube أوفلاين («فشل التحميل» من 2026-12-08): client جديد (visionOS)، والتحميل بقى فيديو + صوت في ملفين مشفّرين، والصوت بيشتغل كـ track منفصل في الأوفلاين. التحميلات القديمة شغالة زي ما هي.
+- ترتيب الـ clients بييجي من `/public/settings` → `youtube_clients` (ومتخزّن محلياً)، والافتراضي `visionOs, androidSdkless, tv`.
+- `ios/` ماتغيّرش، ومفيش plugins جديدة.
 
 ### الجديد في 3.2.0 (52)
 - الواجهة الذكية (WebView) للطالب، و«لوحة التحكم» لأدمن المركز (بتظهر بس لو السيرفر رجّع `panel_handoff_enabled`).

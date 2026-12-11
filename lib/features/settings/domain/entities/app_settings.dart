@@ -22,6 +22,7 @@ class AppSettings {
     this.parentAccessEnabled = false,
     this.termsEnabled = false,
     this.liveEnabled = false,
+    this.youtubeClients,
   });
 
   final String? appName;
@@ -63,4 +64,9 @@ class AppSettings {
   /// `settings.live_enabled` — the global switch for "البث المباشر". Off
   /// when absent.
   final bool liveEnabled;
+
+  /// `settings.youtube_clients` — the InnerTube client order for resolving
+  /// YouTube streams on the device (offline downloads). `null` when absent →
+  /// the app's built-in default (see `YoutubeClients`).
+  final List<String>? youtubeClients;
 }

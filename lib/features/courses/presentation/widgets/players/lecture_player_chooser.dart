@@ -27,9 +27,14 @@ class LecturePlayerChooser extends StatefulWidget {
     this.expiresAt,
     this.onRefreshSource,
     this.progressReporter,
+    this.audioUrl,
   });
 
   final String videoUrl;
+
+  /// External audio track (offline YouTube download stored as separate
+  /// video/audio files) — forwarded to [AdvancedDirectPlayer].
+  final String? audioUrl;
   final Duration startAt;
   final String? thumbnailUrl;
   final Map<String, String> headers;
@@ -153,6 +158,7 @@ class _LecturePlayerChooserState extends State<LecturePlayerChooser> {
       onFullscreenChanged: widget.onFullscreenChanged,
       onError: _onPlayerError,
       progressReporter: widget.progressReporter,
+      audioUrl: widget.audioUrl,
     );
   }
 }

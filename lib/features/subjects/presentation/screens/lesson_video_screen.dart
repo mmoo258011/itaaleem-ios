@@ -96,6 +96,10 @@ class _LessonVideoScreenState extends ConsumerState<LessonVideoScreen> {
   late final Future<_ResolvedLesson> _resolveFuture = _resolve();
   ProgressReporter? _progressReporter;
 
+  /// External audio track of an offline copy stored as separate
+  /// video/audio files (adaptive YouTube download); `null` otherwise.
+  String? _offlineAudioUrl;
+
   /// Keeps the player's `State` (and so its media_kit `Player`) alive when
   /// entering/leaving fullscreen changes where the widget sits in the tree
   /// (plain vs. wrapped in `SizedBox.expand`). Without a `GlobalKey` Flutter
@@ -128,6 +132,7 @@ class _LessonVideoScreenState extends ConsumerState<LessonVideoScreen> {
           final server = ref.read(localRangeServerProvider);
           await server.start();
           final offlineUrl = server.urlFor(lessonId);
+          _offlineAudioUrl = await server.audioUrlFor(lessonId);
           if (kDebugMode) {
             debugPrint('[LessonVideoScreen] playing OFFLINE copy: $offlineUrl');
           }
@@ -463,6 +468,7 @@ class _LessonVideoScreenState extends ConsumerState<LessonVideoScreen> {
         ? _buildYoutube(url, startAt)
         : LecturePlayerChooser(
             videoUrl: url,
+            audioUrl: _offlineAudioUrl,
             startAt: startAt,
             onReady: (LecturePlaybackHandle handle) {},
             onEnded: () {},
