@@ -183,6 +183,15 @@ class SubjectsCache {
     }
   }
 
+  /// Every cached body.
+  static Future<List<Object?>> loadAll() async {
+    final prefs = await SharedPreferences.getInstance();
+    return [
+      for (final key in prefs.getKeys())
+        if (key.startsWith(_prefix)) await load(key.substring(_prefix.length)),
+    ];
+  }
+
   static Future<void> clear() async {
     final prefs = await SharedPreferences.getInstance();
     for (final key

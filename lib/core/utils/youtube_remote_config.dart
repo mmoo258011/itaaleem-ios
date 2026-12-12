@@ -20,6 +20,7 @@ class YoutubeRemoteConfig {
     this.offlineEnabled = true,
     this.offlineDisabledMessage = defaultOfflineDisabledMessage,
     this.playerOrder = defaultPlayerOrder,
+    this.probeInterval = defaultProbeInterval,
   });
 
   static const defaults = YoutubeRemoteConfig();
@@ -32,6 +33,7 @@ class YoutubeRemoteConfig {
   static const List<String> defaultPlayerOrder = ['webview', 'media_kit'];
   static const knownPlayers = {'webview', 'media_kit', 'chewie'};
   static const allowedQualities = {360, 480, 720, 1080};
+  static const defaultProbeInterval = Duration(minutes: 60);
   static const defaultOfflineDisabledMessage =
       'تحميل فيديوهات YouTube للمشاهدة أوفلاين متوقف مؤقتاً. تقدر تتفرج على '
       'الفيديو أونلاين، وجرّب التحميل تاني بعد شوية.';
@@ -50,6 +52,10 @@ class YoutubeRemoteConfig {
 
   /// Online players in the order to try them: webview | media_kit | chewie.
   final List<String> playerOrder;
+
+  /// How often the clients are probed while [offlineEnabled] is false
+  /// (`youtube_probe_interval_minutes`, 15–360).
+  final Duration probeInterval;
 
   static final _namePattern = RegExp(r'^[A-Za-z][A-Za-z0-9_]{0,39}$');
 
@@ -86,6 +92,7 @@ class YoutubeRemoteConfig {
         .firstOrNull;
     final enabled = j['youtube_offline_enabled'];
     final message = j['youtube_offline_disabled_message'];
+    final probeMinutes = j['youtube_probe_interval_minutes'];
     final players = _stringList(j['youtube_player_order'], max: 3)
         ?.where(knownPlayers.contains)
         .toList();
@@ -111,6 +118,10 @@ class YoutubeRemoteConfig {
       playerOrder: players == null || players.isEmpty
           ? defaultPlayerOrder
           : List.unmodifiable(players),
+      probeInterval:
+          probeMinutes is int && probeMinutes >= 15 && probeMinutes <= 360
+          ? Duration(minutes: probeMinutes)
+          : defaultProbeInterval,
     );
   }
 
@@ -124,6 +135,7 @@ class YoutubeRemoteConfig {
     'youtube_offline_enabled': offlineEnabled,
     'youtube_offline_disabled_message': offlineDisabledMessage,
     'youtube_player_order': playerOrder,
+    'youtube_probe_interval_minutes': probeInterval.inMinutes,
   };
 
   /// The clients to try, in order. An enabled definition replaces the

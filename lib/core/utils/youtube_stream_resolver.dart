@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:itaaleem/core/utils/youtube_error_code.dart';
 import 'package:itaaleem/core/utils/youtube_remote_config.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
@@ -24,8 +25,7 @@ class YoutubeStreams {
 
   bool get isMuxed => muxed != null;
 
-  int get height =>
-      (muxed?.videoResolution ?? video!.videoResolution).height;
+  int get height => (muxed?.videoResolution ?? video!.videoResolution).height;
 
   String get describe => muxed != null
       ? 'muxed ${muxed!.tag} ${muxed!.qualityLabel} via $clientName'
@@ -41,6 +41,16 @@ class NoYoutubeStreamsException implements Exception {
   String toString() => 'No usable YouTube streams (last error: $lastError)';
 }
 
+/// Fetches one client's manifest within [timeout]. [onPlayability] gets the player
+/// response's `playabilityStatus.status` when there was one.
+typedef YoutubeManifestFetcher =
+    Future<StreamManifest> Function(
+      String videoId,
+      YoutubeApiClient client,
+      Duration timeout,
+      void Function(String status) onPlayability,
+    );
+
 /// Resolves a YouTube video into streams, trying the clients from
 /// [YoutubeRemoteConfig.resolveClients] one at a time, in order; the first
 /// client whose manifest has usable streams wins. A client that throws (bad
@@ -55,37 +65,68 @@ class YoutubeStreamResolver {
     YoutubeDownloadMode? mode,
     Duration perClientTimeout = const Duration(seconds: 45),
     void Function(String message)? log,
+
+    /// Every client that failed, with its short error code
+    /// ([youtubeErrorCode]). The one that worked is in the result.
+    void Function(String client, String errorCode)? onClientFailed,
+
+    /// Checked before each client; `false` gives up.
+    bool Function()? keepGoing,
+    YoutubeManifestFetcher? fetchManifest,
   }) async {
     final height = maxHeight ?? config.maxQuality;
     final pickMode = mode ?? config.downloadMode;
     final clients = config.resolveClients(
       onSkip: (name, e) => log?.call('client $name skipped: $e'),
     );
-    final explode = YoutubeExplode();
     Object? lastError;
-    try {
-      for (final c in clients) {
-        try {
-          final manifest = await explode.videos.streamsClient
-              .getManifest(videoId, ytClients: [c.client])
-              .timeout(perClientTimeout);
-          final picked = pick(manifest, height, pickMode, clientName: c.name);
-          log?.call(
-            '$videoId via ${c.name}: muxed=${manifest.muxed.length} '
-            'video=${manifest.videoOnly.length} audio=${manifest.audioOnly.length} '
-            '-> ${picked?.describe ?? 'nothing usable (${pickMode.wire}, ≤${height}p)'}',
-          );
-          if (picked != null) return picked;
-          lastError = 'no ${pickMode.wire} streams via ${c.name}';
-        } catch (e) {
-          log?.call('$videoId via ${c.name} failed: $e');
-          lastError = e;
-        }
+    for (final c in clients) {
+      if (keepGoing != null && !keepGoing()) break;
+      String? playability;
+      try {
+        final manifest = await (fetchManifest ?? _fetchManifest)(
+          videoId,
+          c.client,
+          perClientTimeout,
+          (status) => playability = status,
+        );
+        final picked = pick(manifest, height, pickMode, clientName: c.name);
+        log?.call(
+          '$videoId via ${c.name}: muxed=${manifest.muxed.length} '
+          'video=${manifest.videoOnly.length} audio=${manifest.audioOnly.length} '
+          '-> ${picked?.describe ?? 'nothing usable (${pickMode.wire}, ≤${height}p)'}',
+        );
+        if (picked != null) return picked;
+        lastError = 'no ${pickMode.wire} streams via ${c.name}';
+        onClientFailed?.call(c.name, 'NO_STREAMS');
+      } catch (e) {
+        log?.call('$videoId via ${c.name} failed: $e');
+        lastError = e;
+        onClientFailed?.call(
+          c.name,
+          youtubeErrorCode(e, playabilityStatus: playability),
+        );
       }
+    }
+    throw NoYoutubeStreamsException(lastError);
+  }
+
+  static Future<StreamManifest> _fetchManifest(
+    String videoId,
+    YoutubeApiClient client,
+    Duration timeout,
+    void Function(String status) onPlayability,
+  ) async {
+    final explode = YoutubeExplode(
+      httpClient: _PlayabilityClient(onPlayability),
+    );
+    try {
+      return await explode.videos.streamsClient
+          .getManifest(videoId, ytClients: [client])
+          .timeout(timeout);
     } finally {
       explode.close();
     }
-    throw NoYoutubeStreamsException(lastError);
   }
 
   /// - muxed: the tallest ≤ [maxHeight] (else the shortest).
@@ -144,5 +185,35 @@ class YoutubeStreamResolver {
       (s) => s.videoResolution.height <= max,
       orElse: () => sorted.last,
     );
+  }
+}
+
+/// youtube_explode's exceptions only carry the human-readable reason, so the
+/// status itself is read off the player response on its way through.
+class _PlayabilityClient extends YoutubeHttpClient {
+  _PlayabilityClient(this._onStatus);
+
+  final void Function(String status) _onStatus;
+
+  static final _status = RegExp(
+    r'"playabilityStatus"\s*:\s*\{\s*"status"\s*:\s*"([A-Z_]+)"',
+  );
+
+  @override
+  Future<String> postString(
+    dynamic url, {
+    Map<String, dynamic>? body,
+    Map<String, String> headers = const {},
+    bool validate = true,
+  }) async {
+    final text = await super.postString(
+      url,
+      body: body,
+      headers: headers,
+      validate: validate,
+    );
+    final status = _status.firstMatch(text)?.group(1);
+    if (status != null) _onStatus(status);
+    return text;
   }
 }

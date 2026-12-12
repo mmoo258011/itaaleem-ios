@@ -341,6 +341,7 @@ class _LiveSessionScreenState extends ConsumerState<LiveSessionScreen> {
     final player = YoutubeMultiPlayer(
       key: _playerKey,
       rawIdOrUrl: s.youtubeVideoId!,
+      isLive: true,
       startAt: Duration.zero,
       title: s.title,
       onReady: (LecturePlaybackHandle handle) {},

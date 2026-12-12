@@ -8,6 +8,7 @@ import 'package:itaaleem/features/courses/presentation/widgets/players/youtube_s
 import 'package:itaaleem/features/courses/presentation/widgets/players/youtube_webview_player.dart';
 import 'package:itaaleem/core/utils/youtube_remote_config.dart';
 import 'package:itaaleem/features/settings/data/youtube_config_store.dart';
+import 'package:itaaleem/features/settings/data/youtube_probe.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// The two ways a YouTube lecture can be played. Only these labels and
@@ -205,11 +206,16 @@ class YoutubeMultiPlayer extends StatefulWidget {
     this.thumbnailUrl,
     this.progressReporter,
     this.initialKind,
+    this.isLive = false,
   });
 
   /// Already picked (via [pickYoutubePlayer]) before navigating — then the
   /// sheet isn't shown again; otherwise it opens first.
   final YoutubePlayerKind? initialKind;
+
+  /// A live broadcast: it has no downloadable streams while it's on, so it
+  /// says nothing about the YouTube clients — neither reported nor probed.
+  final bool isLive;
 
   final String rawIdOrUrl;
   final Duration startAt;
@@ -249,6 +255,7 @@ class _YoutubeMultiPlayerState extends State<YoutubeMultiPlayer> {
     super.initState();
     // The "periodic reload" of the YouTube remote config (≥ 10 min old).
     YoutubeConfigStore.instance.refreshIfStale();
+    if (!widget.isLive) YoutubeProbeVideo.rememberOpened(widget.rawIdOrUrl);
     var kind = widget.initialKind;
     if (kind != null && !availableYoutubePlayerKinds().contains(kind)) {
       kind = availableYoutubePlayerKinds().first;
@@ -403,6 +410,7 @@ class _YoutubeMultiPlayerState extends State<YoutubeMultiPlayer> {
         onEnded: widget.onEnded,
         onFullscreenChanged: _onFullscreenChanged,
         onFailed: _onFailed,
+        reportClients: !widget.isLive,
       ),
       YoutubePlayerKind.webview => YoutubeWebviewPlayer(
         key: key,

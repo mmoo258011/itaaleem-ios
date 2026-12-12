@@ -296,6 +296,9 @@ class ApiEndpoints {
   /// login screen's support links).
   static const String publicSettings = '/public/settings';
 
+  /// `POST` — which YouTube client worked/failed (max 30/hour per device).
+  static const String youtubeClientReport = '/youtube/client-report';
+
   /// `GET /app-config` — dashboard-controlled features, texts, links, menu
   /// items, home cards and maintenance. A 404 (older server) = defaults.
   static const String appConfig = '/app-config';

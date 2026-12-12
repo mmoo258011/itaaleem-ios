@@ -19,6 +19,7 @@ import 'package:itaaleem/features/auth/presentation/widgets/device_lock_dialog.d
 import 'package:itaaleem/features/parent/presentation/guardian_controller.dart';
 import 'package:itaaleem/features/parent/presentation/screens/parent_home_screen.dart';
 import 'package:itaaleem/features/center/presentation/providers/center_providers.dart';
+import 'package:itaaleem/features/settings/data/youtube_probe.dart';
 import 'package:itaaleem/features/settings/presentation/providers/theme_mode_provider.dart';
 import 'package:itaaleem/features/video/data/offline/offline_license_checker.dart';
 import 'package:itaaleem/features/video/data/offline/offline_progress_sync_service.dart';
@@ -69,6 +70,10 @@ class App extends ConsumerWidget {
     // launch, resume or its push — no logout needed.
     ref.watch(gradeChangeWatcherProvider);
     ref.watch(loadRecoveryProvider);
+
+    // While YouTube downloads are switched off: checks now and then whether
+    // a client works again and reports it (foreground only).
+    ref.watch(youtubeProbeLifecycleProvider);
 
     // Every 7 days (not the first 3 days / first minute / mid-lesson): our
     // sheet on Android, Apple's own requestReview on iOS.

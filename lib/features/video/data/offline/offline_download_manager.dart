@@ -7,11 +7,13 @@ import 'package:drift/drift.dart' show Value;
 import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:itaaleem/core/network/api_endpoints.dart';
+import 'package:itaaleem/core/utils/youtube_error_code.dart';
 import 'package:itaaleem/core/utils/youtube_remote_config.dart';
 import 'package:itaaleem/core/utils/youtube_stream_resolver.dart';
 import 'package:itaaleem/core/utils/youtube_utils.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' as yt_explode;
 import 'package:itaaleem/features/auth/presentation/providers/auth_controller.dart';
+import 'package:itaaleem/features/settings/data/youtube_client_reporter.dart';
 import 'package:itaaleem/features/settings/data/youtube_config_store.dart';
 import 'package:itaaleem/features/video/data/offline/encryption_manager.dart';
 import 'package:itaaleem/core/storage/backup_exclusion.dart';
@@ -65,9 +67,13 @@ class OfflineDownloadManager {
     required OfflineDatabase db,
     required bool Function() isDemo,
     Future<YoutubeRemoteConfig> Function()? youtubeConfig,
+    void Function(YoutubeClientReport report)? reportYoutubeClient,
+    YoutubeManifestFetcher? fetchManifest,
   }) : _encryption = encryption,
        _db = db,
        _isDemo = isDemo,
+       _reportYoutubeClient = reportYoutubeClient,
+       _fetchManifest = fetchManifest,
        _youtubeConfig =
            youtubeConfig ?? (() async => YoutubeRemoteConfig.defaults);
 
@@ -77,6 +83,12 @@ class OfflineDownloadManager {
 
   /// `youtube` from /public/settings (clients, quality, mode, kill switch).
   final Future<YoutubeRemoteConfig> Function() _youtubeConfig;
+
+  /// Gets one report per client tried — see [_YoutubeAttempt].
+  final void Function(YoutubeClientReport report)? _reportYoutubeClient;
+
+  /// Tests only; `null` = the real one.
+  final YoutubeManifestFetcher? _fetchManifest;
 
   /// The admin's message when YouTube downloads are switched off
   /// (`youtube_offline_enabled = false`) and [sourceUrl] is a YouTube link;
@@ -351,13 +363,15 @@ class OfflineDownloadManager {
     required CancelToken cancelToken,
   }) async {
     if (sourceUrl.isEmpty) throw const _NoVideoSourceException();
-    final youtube = isYouTubeUrl(sourceUrl)
+    final resolved = isYouTubeUrl(sourceUrl)
         ? await _resolveYoutube(
             sourceUrl,
             lessonId,
             resuming: resumeFromBytes > 0,
           )
         : null;
+    final youtube = resolved?.streams;
+    final attempt = resolved?.attempt;
     final audioPath = audioPathFor(path);
 
     if (youtube != null && youtube.muxed == null) {
@@ -365,6 +379,7 @@ class OfflineDownloadManager {
         lessonId: lessonId,
         video: youtube.video!,
         audio: youtube.audio!,
+        attempt: attempt!,
         iv: iv,
         path: path,
         audioPath: audioPath,
@@ -385,7 +400,12 @@ class OfflineDownloadManager {
     final muxed = youtube?.muxed;
     final source = muxed != null
         ? _ByteSource(
-            stream: _youtubeChunks(muxed, resumeFromBytes, cancelToken),
+            stream: _youtubeChunks(
+              muxed,
+              resumeFromBytes,
+              cancelToken,
+              attempt!,
+            ),
             total: muxed.size.totalBytes,
             honoredRange: true,
           )
@@ -446,6 +466,7 @@ class OfflineDownloadManager {
     required int lessonId,
     required yt_explode.VideoOnlyStreamInfo video,
     required yt_explode.AudioOnlyStreamInfo audio,
+    required _YoutubeAttempt attempt,
     required String iv,
     required String path,
     required String audioPath,
@@ -476,7 +497,7 @@ class OfflineDownloadManager {
     if (resume < videoTotal) {
       final done = await _writePart(
         lessonId: lessonId,
-        stream: _youtubeChunks(video, resume, cancelToken),
+        stream: _youtubeChunks(video, resume, cancelToken, attempt),
         path: path,
         iv: iv,
         chunkBase: 0,
@@ -491,7 +512,7 @@ class OfflineDownloadManager {
     final audioOffset = resume - videoTotal;
     final done = await _writePart(
       lessonId: lessonId,
-      stream: _youtubeChunks(audio, audioOffset, cancelToken),
+      stream: _youtubeChunks(audio, audioOffset, cancelToken, attempt),
       path: audioPath,
       iv: iv,
       chunkBase: audioChunkBase,
@@ -644,7 +665,7 @@ class OfflineDownloadManager {
   /// height in the row's `quality`; a resume asks for that same height, so
   /// it continues the same stream even if the admin changed the max quality
   /// in between.
-  Future<YoutubeStreams> _resolveYoutube(
+  Future<({YoutubeStreams streams, _YoutubeAttempt attempt})> _resolveYoutube(
     String sourceUrl,
     int lessonId, {
     required bool resuming,
@@ -660,6 +681,15 @@ class OfflineDownloadManager {
       youtubeId,
       config,
       maxHeight: resumeHeight ?? config.maxQuality,
+      fetchManifest: _fetchManifest,
+      onClientFailed: (client, errorCode) => _reportYoutubeClient?.call(
+        YoutubeClientReport.failure(
+          client: client,
+          action: YoutubeReportAction.download,
+          configVersion: config.version,
+          errorCode: errorCode,
+        ),
+      ),
       log: kDebugMode
           ? (m) => debugPrint('[OfflineDownloadManager] $m')
           : null,
@@ -670,7 +700,14 @@ class OfflineDownloadManager {
         (base) => base.copyWith(quality: Value('${picked.height}p')),
       );
     }
-    return picked;
+    return (
+      streams: picked,
+      attempt: _YoutubeAttempt(
+        picked.clientName,
+        config.version,
+        _reportYoutubeClient,
+      ),
+    );
   }
 
   Future<_ByteSource> _openDirect(
@@ -705,6 +742,7 @@ class OfflineDownloadManager {
     yt_explode.StreamInfo info,
     int from,
     CancelToken cancelToken,
+    _YoutubeAttempt attempt,
   ) async* {
     final url = info.url;
     final total = info.size.totalBytes;
@@ -714,7 +752,7 @@ class OfflineDownloadManager {
     while (position < total) {
       final to = (info.isThrottled ? position + 10379935 : total) - 1;
       final last = to < total - 1 ? to : total - 1;
-      var attempt = 0;
+      var tries = 0;
       while (position <= last) {
         try {
           final requestUrl = isAndroidClient
@@ -737,12 +775,17 @@ class OfflineDownloadManager {
             cancelToken: cancelToken,
           );
           await for (final data in response.data!.stream) {
+            attempt.succeeded();
             position += data.length;
             yield data;
           }
         } on DioException catch (e) {
-          if (CancelToken.isCancel(e) || ++attempt > 3) rethrow;
-          await Future<void>.delayed(Duration(milliseconds: 500 * attempt));
+          if (CancelToken.isCancel(e)) rethrow;
+          if (++tries > 3) {
+            attempt.failed(e);
+            rethrow;
+          }
+          await Future<void>.delayed(Duration(milliseconds: 500 * tries));
         }
       }
     }
@@ -816,6 +859,43 @@ class OfflineDownloadManager {
   }
 }
 
+/// The client whose streams are being downloaded. A client can hand out a
+/// manifest whose URLs then answer 403, so it counts as working only once
+/// its first bytes arrive — reported once, either way.
+class _YoutubeAttempt {
+  _YoutubeAttempt(this._client, this._configVersion, this._report);
+
+  final String _client;
+  final int _configVersion;
+  final void Function(YoutubeClientReport report)? _report;
+  bool _reported = false;
+
+  void succeeded() {
+    if (_reported) return;
+    _reported = true;
+    _report?.call(
+      YoutubeClientReport.success(
+        client: _client,
+        action: YoutubeReportAction.download,
+        configVersion: _configVersion,
+      ),
+    );
+  }
+
+  void failed(Object error) {
+    if (_reported) return;
+    _reported = true;
+    _report?.call(
+      YoutubeClientReport.failure(
+        client: _client,
+        action: YoutubeReportAction.download,
+        configVersion: _configVersion,
+        errorCode: youtubeErrorCode(error),
+      ),
+    );
+  }
+}
+
 class _ByteSource {
   const _ByteSource({
     required this.stream,
@@ -853,6 +933,7 @@ final offlineDownloadManagerProvider = Provider<OfflineDownloadManager>((ref) {
     // Fresh before every download, so the kill switch and a new client
     // order apply right away; offline -> the cached config.
     youtubeConfig: () => YoutubeConfigStore.instance.refresh(),
+    reportYoutubeClient: YoutubeClientReporter.instance.record,
   );
   ref.onDispose(manager.dispose);
   return manager;
