@@ -5,7 +5,7 @@ import UIKit
 import UserNotifications
 
 @main
-@objc class AppDelegate: FlutterAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   /// Same channel name as Android's `MainActivity.kt` and Dart's
   /// `ScreenSecurityService`.
   private var screenSecurityChannel: FlutterMethodChannel?
@@ -36,10 +36,17 @@ import UserNotifications
     // notifications while the app is in the foreground and handle taps.
     UNUserNotificationCenter.current().delegate = self
     application.registerForRemoteNotifications()
-    GeneratedPluginRegistrant.register(with: self)
-    setUpScreenSecurity()
-    setUpStorage()
+    observeScreenCapture()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  /// UIScene lifecycle: the engine isn't ready in `didFinishLaunching`, so
+  /// plugins and app channels are registered here.
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    let messenger = engineBridge.applicationRegistrar.messenger()
+    setUpScreenSecurity(messenger: messenger)
+    setUpStorage(messenger: messenger)
   }
 
   /// Hands the APNs token to FCM (needed for an FCM token on iOS), then lets
@@ -61,13 +68,10 @@ import UserNotifications
   /// app detects capture instead: screen recording / mirroring
   /// (`UIScreen.isCaptured`) and screenshots, reported to Dart, which covers
   /// protected content and warns the student.
-  private func setUpScreenSecurity() {
-    // Through the plugin registrar rather than `window.rootViewController`,
-    // which isn't guaranteed to be a FlutterViewController this early.
-    guard let registrar = self.registrar(forPlugin: "ScreenSecurity") else { return }
+  private func setUpScreenSecurity(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(
       name: "com.itaaleem.app/screen_security",
-      binaryMessenger: registrar.messenger()
+      binaryMessenger: messenger
     )
     screenSecurityChannel = channel
 
@@ -88,7 +92,9 @@ import UserNotifications
         result(FlutterMethodNotImplemented)
       }
     }
+  }
 
+  private func observeScreenCapture() {
     NotificationCenter.default.addObserver(
       forName: UIApplication.willTerminateNotification,
       object: nil,
@@ -129,11 +135,10 @@ import UserNotifications
 
   /// `excludeFromBackup(path)`: the downloaded lessons stay on this device
   /// only — never in iCloud / iTunes backups (Android: data_extraction_rules).
-  private func setUpStorage() {
-    guard let registrar = self.registrar(forPlugin: "Storage") else { return }
+  private func setUpStorage(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(
       name: "com.itaaleem.app/storage",
-      binaryMessenger: registrar.messenger()
+      binaryMessenger: messenger
     )
     channel.setMethodCallHandler { call, result in
       guard call.method == "excludeFromBackup", let path = call.arguments as? String else {
@@ -173,15 +178,11 @@ import UserNotifications
 
   private func showCaptureShield() {
     if captureShieldWindow != nil { return }
-    let shield: UIWindow
-    if let scene = UIApplication.shared.connectedScenes
-      .compactMap({ $0 as? UIWindowScene })
-      .first(where: { $0.activationState == .foregroundActive })
-      ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
-      shield = UIWindow(windowScene: scene)
-    } else {
-      shield = UIWindow(frame: UIScreen.main.bounds)
-    }
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    // No scene yet (early launch): `didBecomeActive` checks again.
+    guard let scene = scenes.first(where: { $0.activationState == .foregroundActive })
+      ?? scenes.first else { return }
+    let shield = UIWindow(windowScene: scene)
     shield.windowLevel = UIWindow.Level.alert + 1
     shield.backgroundColor = .black
     shield.rootViewController = CaptureShieldViewController()
